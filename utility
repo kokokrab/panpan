@@ -1520,10 +1520,13 @@ local function buildUI()
     gui.Parent = parent
     uiRefs.gui = gui
 
+    local PANEL_W, PANEL_H = 310, 502
+
     local main = Instance.new("Frame")
     main.Name = "Main"
-    main.Size = UDim2.new(0, 310, 0, 502)
-    main.Position = UDim2.new(1, -330, 0.5, -251)
+    main.AnchorPoint = Vector2.new(1, 0.5)
+    main.Size = UDim2.new(0, PANEL_W, 0, PANEL_H)
+    main.Position = UDim2.new(1, -12, 0.5, 0)
     main.BackgroundColor3 = Color3.fromRGB(18, 22, 31)
     main.BorderSizePixel = 0
     main.Active = true
@@ -1531,6 +1534,37 @@ local function buildUI()
     makeCorner(main, 12)
     makeStroke(main, Color3.fromRGB(52, 62, 82), 1.5)
     uiRefs.main = main
+
+    -- Auto-scale panel to fit mobile / small viewports cleanly
+    local uiScale = Instance.new("UIScale")
+    uiScale.Parent = main
+
+    local function updatePanelScale()
+        local cam = workspace.CurrentCamera
+        if not cam then return end
+        local vp = cam.ViewportSize
+        local maxH = math.max(120, vp.Y - 24)
+        local maxW = math.max(160, vp.X - 24)
+        local scale = math.min(1, maxH / PANEL_H, maxW / PANEL_W)
+        uiScale.Scale = math.clamp(scale, 0.45, 1)
+    end
+    updatePanelScale()
+
+    local vpConn
+    local function hookCameraViewport()
+        if vpConn then
+            pcall(function() vpConn:Disconnect() end)
+            vpConn = nil
+        end
+        local cam = workspace.CurrentCamera
+        if cam then
+            vpConn = cam:GetPropertyChangedSignal("ViewportSize"):Connect(updatePanelScale)
+            table.insert(uiConnections, vpConn)
+            updatePanelScale()
+        end
+    end
+    hookCameraViewport()
+    table.insert(uiConnections, workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(hookCameraViewport))
 
     -- Title bar (draggable)
     local header = Instance.new("Frame")
