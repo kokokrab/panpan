@@ -13,7 +13,7 @@ getgenv().AutoTradeRunId = runId
 getgenv().AutoTradeRunning = true
 
 -- ===================== CONFIG =====================
-local STARTUP_DELAY = 10 -- seconds to wait before executing
+local STARTUP_DELAY = 15 -- seconds to wait before executing
 local EGG_KIND = "pet_recycler_2025_crystal_egg"
 local MAX_TRADE_SLOTS = 18
 local DEFAULT_SEND_AMOUNT = 100
