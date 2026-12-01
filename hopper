@@ -184,17 +184,17 @@ main() {
   if [[ -z $group ]]; then
     log 'Select a group:'
     local n name_var
-    for n in {1..5}; do
+    for n in {1..6}; do
       name_var="GROUP_${n}_NAME"
       printf '%s) %s\n' "$n" "${!name_var}"
     done
     while true; do
-      read -r -p 'Enter group number (1-5): ' group || fail 'No selection received. Use --group N.'
-      [[ $group =~ ^[1-5]$ ]] && break
-      log 'Invalid selection. Enter 1 through 5.'
+      read -r -p 'Enter group number (1-6): ' group || fail 'No selection received. Use --group N.'
+      [[ $group =~ ^[1-6]$ ]] && break
+      log 'Invalid selection. Enter 1 through 6.'
     done
   fi
-  [[ $group =~ ^[1-6]$ ]] || fail 'Group must be 1 through 5.'
+  [[ $group =~ ^[1-6]$ ]] || fail 'Group must be 1 through 6.'
   local name_var="GROUP_${group}_NAME" servers_var="GROUP_${group}_SERVERS"
   local group_name=${!name_var} server
   local -a servers=()
