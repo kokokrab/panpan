@@ -8,9 +8,12 @@ if getgenv().AutoTrade and type(getgenv().AutoTrade.stop) == "function" then
     pcall(getgenv().AutoTrade.stop)
     task.wait(0.25)
 end
+local runId = (tonumber(getgenv().AutoTradeRunId) or 0) + 1
+getgenv().AutoTradeRunId = runId
 getgenv().AutoTradeRunning = true
 
 -- ===================== CONFIG =====================
+local STARTUP_DELAY = 10 -- seconds to wait before executing
 local EGG_KIND = "pet_recycler_2025_crystal_egg"
 local MAX_TRADE_SLOTS = 18
 local DEFAULT_SEND_AMOUNT = 100
@@ -20,6 +23,19 @@ local DEFAULT_TIMEOUT = 45
 local OFFER_COOLDOWN = 6
 local UI_NAME = "AutoTradeUI"
 -- ==================================================
+
+if not game:IsLoaded() then
+    game.Loaded:Wait()
+end
+
+if STARTUP_DELAY > 0 then
+    print(("[AutoTrade] Waiting %ds before starting..."):format(STARTUP_DELAY))
+    local waitUntil = os.clock() + STARTUP_DELAY
+    while os.clock() < waitUntil do
+        if not getgenv().AutoTradeRunning or getgenv().AutoTradeRunId ~= runId then return end
+        task.wait(0.25)
+    end
+end
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
@@ -32,6 +48,7 @@ local LocalPlayer = Players.LocalPlayer
 local state = {
     autoAccept = DEFAULT_AUTO_ACCEPT,
     selectedPlayer = nil,
+    sendMode = "single", -- "single" | "bulk"
     sending = false,
     cancelSend = false,
     ready = false,
@@ -153,14 +170,30 @@ local function isActuallyVisible(gui)
 end
 
 local function physicallyClickButton(button)
+    -- Never use VirtualInputManager screen-coordinate clicks, because Roblox CoreGui overlays
+    -- (like the "Unlock chat" / camera age-check banner) can sit at the same coordinates.
+    -- Fire the button's Lua signals directly on the target instance instead.
     if not button or not isActuallyVisible(button) then return false end
-    local center = button.AbsolutePosition + button.AbsoluteSize / 2
-    local ok = pcall(function()
-        VirtualInputManager:SendMouseButtonEvent(center.X, center.Y, 0, true, game, 0)
-        task.wait(0.06)
-        VirtualInputManager:SendMouseButtonEvent(center.X, center.Y, 0, false, game, 0)
-    end)
-    return ok
+    local fired = false
+    local signals = {
+        button.MouseButton1Down,
+        button.MouseButton1Up,
+        button.MouseButton1Click,
+        button.Activated,
+    }
+    for _, sig in ipairs(signals) do
+        if firesignal then
+            if pcall(firesignal, sig) then fired = true end
+        elseif getconnections then
+            local ok, conns = pcall(getconnections, sig)
+            if ok and type(conns) == "table" then
+                for _, conn in ipairs(conns) do
+                    if pcall(function() conn:Fire() end) then fired = true end
+                end
+            end
+        end
+    end
+    return fired
 end
 
 local function buttonText(button)
@@ -327,12 +360,15 @@ local function popupIsGone(button)
 end
 
 local function closeStarRewardsApp()
+    local oldIdentity = getthreadidentity and getthreadidentity()
+    if setthreadidentity then setthreadidentity(2) end
     local ok, result = pcall(function()
         local Fsys = require(ReplicatedStorage:WaitForChild("Fsys"))
         local UIManager = Fsys.load("UIManager")
         UIManager.set_app_visibility("StarRewardsApp", false)
         return true
     end)
+    if setthreadidentity and oldIdentity then setthreadidentity(oldIdentity) end
     if not ok then
         warn("[AutoTrade] Could not close StarRewardsApp through UIManager: " .. tostring(result))
     end
@@ -364,10 +400,13 @@ local function dismissStartupPopup(button, label)
     if isStarRewards then
         closeStarRewardsApp()
         if root and root.Name == "DialogApp" then
+            local oldIdentity = getthreadidentity and getthreadidentity()
+            if setthreadidentity then setthreadidentity(2) end
             pcall(function()
                 local UIManager = require(ReplicatedStorage:WaitForChild("Fsys")).load("UIManager")
                 UIManager.set_app_visibility("DialogApp", false)
             end)
+            if setthreadidentity and oldIdentity then setthreadidentity(oldIdentity) end
         end
         task.wait(0.25)
         if fullyDismissed() then return true end
@@ -530,6 +569,120 @@ local function closeStarterPackPopup()
     return closedAny
 end
 
+local function closeThemeColorDialog()
+    local dialogApp = LocalPlayer.PlayerGui:FindFirstChild("DialogApp")
+    local themeDlg = child(dialogApp, "Dialog", "ThemeColorDialog")
+    if not themeDlg or not isActuallyVisible(themeDlg) then return false end
+
+    local response = child(themeDlg, "Info", "Response")
+    local colorBtn
+    if response then
+        for _, obj in ipairs(response:GetChildren()) do
+            if (obj:IsA("ImageButton") or obj:IsA("TextButton")) and isActuallyVisible(obj) then
+                colorBtn = obj
+                break
+            end
+        end
+    end
+
+    if colorBtn then
+        if firesignal then
+            pcall(firesignal, colorBtn.MouseButton1Down)
+            pcall(firesignal, colorBtn.MouseButton1Click)
+            pcall(firesignal, colorBtn.Activated)
+        end
+        clickWrappedButton(colorBtn)
+        physicallyClickButton(colorBtn)
+        task.wait(0.2)
+    end
+
+    local buttons = themeDlg:FindFirstChild("Buttons")
+    local doneBtn
+    if buttons then
+        for _, obj in ipairs(buttons:GetChildren()) do
+            if (obj:IsA("ImageButton") or obj:IsA("TextButton")) and isActuallyVisible(obj) then
+                doneBtn = obj
+                break
+            end
+        end
+    end
+
+    if doneBtn then
+        clickWrappedButton(doneBtn)
+        task.wait(0.2)
+        if isActuallyVisible(themeDlg) then
+            physicallyClickButton(doneBtn)
+        end
+    end
+
+    return true
+end
+
+local function closeMerchPopUpApp()
+    local uiMgr = loadUIManager()
+    local merchGui = LocalPlayer.PlayerGui:FindFirstChild("MerchPopUpApp")
+    local isOpen = false
+    if uiMgr and uiMgr.is_visible then
+        local oldIdentity = getthreadidentity and getthreadidentity()
+        if setthreadidentity then setthreadidentity(2) end
+        local ok, vis = pcall(uiMgr.is_visible, "MerchPopUpApp")
+        if setthreadidentity and oldIdentity then setthreadidentity(oldIdentity) end
+        if ok and vis then isOpen = true end
+    end
+    if not isOpen and merchGui and merchGui:IsA("ScreenGui") and merchGui.Enabled then
+        isOpen = true
+    end
+    if not isOpen then return false end
+
+    local app = uiMgr and uiMgr.apps and uiMgr.apps.MerchPopUpApp
+    if app and type(app._close) == "function" then
+        local oldIdentity = getthreadidentity and getthreadidentity()
+        if setthreadidentity then setthreadidentity(2) end
+        pcall(app._close, app)
+        if setthreadidentity and oldIdentity then setthreadidentity(oldIdentity) end
+    elseif uiMgr and uiMgr.set_app_visibility then
+        local oldIdentity = getthreadidentity and getthreadidentity()
+        if setthreadidentity then setthreadidentity(2) end
+        pcall(uiMgr.set_app_visibility, "MerchPopUpApp", false)
+        if app and app.onClose and type(app.onClose.Fire) == "function" then
+            pcall(app.onClose.Fire, app.onClose)
+        end
+        if setthreadidentity and oldIdentity then setthreadidentity(oldIdentity) end
+    end
+
+    task.wait(0.15)
+    merchGui = LocalPlayer.PlayerGui:FindFirstChild("MerchPopUpApp")
+    if merchGui and merchGui.Enabled then
+        local exitBtn = merchGui:FindFirstChild("ExitButton", true)
+        if exitBtn then
+            local depthBtn = exitBtn:FindFirstChild("DepthButton") or exitBtn
+            if depthBtn:IsA("GuiButton") then
+                clickWrappedButton(depthBtn)
+                physicallyClickButton(depthBtn)
+            end
+        end
+    end
+    return true
+end
+
+local function closeDailyDiscountsDialog()
+    local dialogApp = LocalPlayer.PlayerGui:FindFirstChild("DialogApp")
+    local dialog = dialogApp and dialogApp:FindFirstChild("Dialog")
+    local dailyDlg = dialog and dialog:FindFirstChild("DailyDiscountsDialog")
+    if not dailyDlg or not isActuallyVisible(dailyDlg) then return false end
+
+    local exitBtn = dialog:FindFirstChild("ExitButton")
+    if exitBtn and exitBtn:IsA("GuiButton") and isActuallyVisible(exitBtn) then
+        clickWrappedButton(exitBtn)
+        task.wait(0.2)
+        if isActuallyVisible(dailyDlg) then
+            physicallyClickButton(exitBtn)
+        end
+        return true
+    end
+    return false
+end
+
 local function watchLateStarRewardsPopup()
     local warned = false
     while getgenv().AutoTradeRunning do
@@ -538,6 +691,15 @@ local function watchLateStarRewardsPopup()
         end
         if closeStarterPackPopup() then
             print("[AutoTrade] Closed FTUEStarterPackApp popup")
+        end
+        if closeThemeColorDialog() then
+            print("[AutoTrade] Selected favorite color and closed ThemeColorDialog")
+        end
+        if closeMerchPopUpApp() then
+            print("[AutoTrade] Closed MerchPopUpApp popup")
+        end
+        if closeDailyDiscountsDialog() then
+            print("[AutoTrade] Closed DailyDiscountsDialog popup")
         end
         local button, label = lateStarRewardsUpgradeButton()
         if button then
@@ -579,6 +741,8 @@ local function newsPlayButton()
 end
 
 local function closeNewsAppDirectly()
+    local oldIdentity = getthreadidentity and getthreadidentity()
+    if setthreadidentity then setthreadidentity(2) end
     local ok, errorMessage = pcall(function()
         local api = ReplicatedStorage:WaitForChild("API", 10)
         local acceptTerms = api and api:FindFirstChild("MainMenuAPI/AcceptTermsOfServiceAndPrivacyPolicy")
@@ -586,6 +750,7 @@ local function closeNewsAppDirectly()
         local UIManager = require(ReplicatedStorage:WaitForChild("Fsys")).load("UIManager")
         UIManager.set_app_visibility("NewsApp", false)
     end)
+    if setthreadidentity and oldIdentity then setthreadidentity(oldIdentity) end
     if not ok then warn("[AutoTrade] Direct NewsApp close failed: " .. tostring(errorMessage)) end
     return ok
 end
@@ -806,6 +971,35 @@ local function crystalEggCount()
     return #crystalEggIds()
 end
 
+local function refreshLicenseBadge()
+    local badge = uiRefs.licenseBadge
+    if not badge then return end
+    local ok, owned = pcall(function()
+        local ownData = playerData()
+        local inv = ownData and ownData.inventory
+        if type(inv) ~= "table" then return false end
+        for _, category in pairs(inv) do
+            if type(category) == "table" then
+                for _, item in pairs(category) do
+                    if type(item) == "table" and (item.kind == "trade_license" or item.id == "trade_license") then
+                        return true
+                    end
+                end
+            end
+        end
+        return false
+    end)
+    if not ok then return end
+    state.hasTradeLicense = owned
+    if owned then
+        badge.Text = "Owned"
+        badge.BackgroundColor3 = Color3.fromRGB(22, 163, 74)
+    else
+        badge.Text = "Not Owned"
+        badge.BackgroundColor3 = Color3.fromRGB(185, 28, 28)
+    end
+end
+
 local function refreshEggCounter()
     local ok, count = pcall(crystalEggCount)
     if ok then
@@ -814,6 +1008,7 @@ local function refreshEggCounter()
             uiRefs.eggCountLabel.Text = formatNumber(count)
         end
     end
+    refreshLicenseBadge()
 end
 
 local SettingsHelper
@@ -864,6 +1059,53 @@ local function ensureTradingEveryone()
         return clientRaw == 1 and serverRaw == 1 and clientText == "Everyone"
     end, 15)
     notify("Trading verified: Everyone")
+end
+
+local function hasTradeLicense()
+    local ownData = playerData()
+    local inv = ownData and ownData.inventory
+    if type(inv) ~= "table" then return false end
+    for _, category in pairs(inv) do
+        if type(category) == "table" then
+            for _, item in pairs(category) do
+                if type(item) == "table" and (item.kind == "trade_license" or item.id == "trade_license") then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function ensureTradeLicense()
+    if hasTradeLicense() then
+        return true
+    end
+
+    setStatus("Getting Trading License...", Color3.fromRGB(253, 224, 71))
+    notify("No Trading License found; taking quiz automatically...")
+
+    callRemote("TradeAPI/BeginQuiz")
+    local quizMgr = waitFor("trade license quiz to start", function()
+        local ownData = playerData()
+        local qm = ownData and ownData.trade_license_quiz_manager
+        if type(qm) == "table" and type(qm.quiz) == "table" and #qm.quiz > 0 then
+            return qm
+        end
+    end, 15)
+
+    for index = (quizMgr.question_index or 1), #quizMgr.quiz do
+        local question = quizMgr.quiz[index]
+        if question and question.answer then
+            callRemote("TradeAPI/AnswerQuizQuestion", question.answer)
+            task.wait(0.35)
+        end
+    end
+
+    waitFor("Trading License to appear in inventory", hasTradeLicense, 15)
+    pcall(callRemote, "TradeAPI/EndQuiz")
+    notify("Obtained Trading License!")
+    return true
 end
 
 -- ===================== ACCEPTING & SENDING TRADES =====================
@@ -1084,6 +1326,149 @@ local function sendCrystalEggs(receiverName, targetAmount)
     end
 end
 
+local function findPlayerCaseInsensitive(name)
+    if not name or name == "" then return nil end
+    local exact = Players:FindFirstChild(name)
+    if exact and exact ~= LocalPlayer then return exact end
+    local targetLower = string.lower(name)
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and (string.lower(plr.Name) == targetLower or string.lower(plr.DisplayName) == targetLower) then
+            return plr
+        end
+    end
+    return nil
+end
+
+local function parseBulkUsernames(rawText)
+    local users = {}
+    local seen = {}
+    for token in string.gmatch(tostring(rawText or ""), "[^%s,;]+") do
+        local cleaned = string.gsub(token, "^@+", "")
+        if cleaned ~= "" then
+            local key = string.lower(cleaned)
+            if not seen[key] and key ~= string.lower(LocalPlayer.Name) then
+                seen[key] = true
+                table.insert(users, cleaned)
+            end
+        end
+    end
+    return users
+end
+
+local function sendCrystalEggsBulk(usernames, amountPerUser)
+    if state.sending then
+        setStatus("Already sending a batch!", Color3.fromRGB(251, 191, 36))
+        return false
+    end
+    if type(usernames) == "string" then
+        usernames = parseBulkUsernames(usernames)
+    end
+    if type(usernames) ~= "table" or #usernames == 0 then
+        setStatus("Paste at least 1 username first", Color3.fromRGB(248, 113, 113))
+        return false
+    end
+
+    amountPerUser = math.floor(tonumber(amountPerUser) or DEFAULT_SEND_AMOUNT)
+    if amountPerUser <= 0 then
+        setStatus("Amount must be greater than 0", Color3.fromRGB(248, 113, 113))
+        return false
+    end
+
+    local totalUsers = #usernames
+    local available = crystalEggCount()
+    if available < amountPerUser then
+        setStatus(("Not enough eggs (%d / %d)"):format(available, amountPerUser), Color3.fromRGB(248, 113, 113))
+        return false
+    end
+
+    state.sending = true
+    state.cancelSend = false
+    if updateActionButtons then updateActionButtons() end
+
+    local totalSent = 0
+    local completedUsers = 0
+    local failedUsers = {}
+
+    for userIdx, rawName in ipairs(usernames) do
+        if not getgenv().AutoTradeRunning or state.cancelSend then break end
+
+        local receiver = findPlayerCaseInsensitive(rawName)
+        if not receiver then
+            warn(("[AutoTrade] Bulk [%d/%d] Skipping %s (not in server)"):format(userIdx, totalUsers, rawName))
+            setStatus(("[%d/%d] Skipping %s (not in server)"):format(userIdx, totalUsers, rawName), Color3.fromRGB(251, 191, 36))
+            table.insert(failedUsers, rawName .. " (missing)")
+            task.wait(0.6)
+        else
+            local receiverName = receiver.Name
+            local currentEggs = crystalEggCount()
+            if currentEggs < amountPerUser then
+                warn(("[AutoTrade] Bulk [%d/%d] Stopping: only %d/%d eggs left"):format(userIdx, totalUsers, currentEggs, amountPerUser))
+                setStatus(("Out of eggs at [%d/%d] (%d/%d left)"):format(userIdx, totalUsers, currentEggs, amountPerUser), Color3.fromRGB(248, 113, 113))
+                table.insert(failedUsers, receiverName .. " (no eggs)")
+                break
+            end
+
+            local sentForUser = 0
+            local totalBatches = math.ceil(amountPerUser / MAX_TRADE_SLOTS)
+            local batchIndex = 0
+
+            local ok, err = pcall(function()
+                while sentForUser < amountPerUser and getgenv().AutoTradeRunning and not state.cancelSend do
+                    local currentReceiver = Players:FindFirstChild(receiverName)
+                    assert(currentReceiver, "Player left server: " .. receiverName)
+
+                    batchIndex += 1
+                    local batchSize = math.min(MAX_TRADE_SLOTS, amountPerUser - sentForUser)
+                    setStatus(("[%d/%d] %s: batch %d/%d (%d/%d)"):format(
+                        userIdx, totalUsers, receiverName, batchIndex, totalBatches, sentForUser, amountPerUser
+                    ), Color3.fromRGB(125, 211, 252))
+
+                    local batchSent = sendEggBatch(currentReceiver, batchSize)
+                    sentForUser += batchSent
+                    totalSent += batchSent
+                    if sentForUser < amountPerUser and not state.cancelSend then
+                        task.wait(1)
+                    end
+                end
+            end)
+
+            if ok and sentForUser == amountPerUser then
+                completedUsers += 1
+                notify(("[%d/%d] Sent %d Crystal Eggs to %s"):format(userIdx, totalUsers, sentForUser, receiverName))
+            elseif not state.cancelSend then
+                warn(("[AutoTrade] Bulk [%d/%d] %s failed at %d/%d: %s"):format(
+                    userIdx, totalUsers, receiverName, sentForUser, amountPerUser, tostring(err)
+                ))
+                table.insert(failedUsers, receiverName)
+            end
+
+            if userIdx < totalUsers and getgenv().AutoTradeRunning and not state.cancelSend then
+                task.wait(1.5)
+            end
+        end
+    end
+
+    local wasCancelled = state.cancelSend
+    state.sending = false
+    state.cancelSend = false
+    refreshEggCounter()
+    if updateActionButtons then updateActionButtons() end
+
+    if wasCancelled then
+        setStatus(("Bulk cancelled: %d/%d users (%d eggs)"):format(completedUsers, totalUsers, totalSent), Color3.fromRGB(251, 191, 36))
+        notify(("Bulk cancelled (%d/%d users, %d eggs sent)"):format(completedUsers, totalUsers, totalSent))
+        return false
+    elseif #failedUsers > 0 then
+        setStatus(("Bulk done: %d/%d users (%d eggs, %d skipped)"):format(completedUsers, totalUsers, totalSent, #failedUsers), Color3.fromRGB(251, 191, 36))
+        notify(("Bulk finished: %d/%d users (%d eggs). Skipped: %s"):format(completedUsers, totalUsers, totalSent, table.concat(failedUsers, ", ")), 8)
+        return completedUsers > 0
+    else
+        setStatus(("Bulk done: %d/%d users (%d eggs sent)"):format(completedUsers, totalUsers, totalSent), Color3.fromRGB(134, 239, 172))
+        notify(("Bulk complete: sent %d eggs each to %d users (%d total)!"):format(amountPerUser, completedUsers, totalSent))
+        return true
+    end
+end
+
 -- ===================== TRADING UI =====================
 local function getUiParent()
     return LocalPlayer:WaitForChild("PlayerGui")
@@ -1129,6 +1514,7 @@ local function buildUI()
     local gui = Instance.new("ScreenGui")
     gui.Name = UI_NAME
     gui.ResetOnSpawn = false
+    gui.AutoLocalize = false
     gui.DisplayOrder = 999
     gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
     gui.Parent = parent
@@ -1136,8 +1522,8 @@ local function buildUI()
 
     local main = Instance.new("Frame")
     main.Name = "Main"
-    main.Size = UDim2.new(0, 310, 0, 390)
-    main.Position = UDim2.new(1, -330, 0.5, -195)
+    main.Size = UDim2.new(0, 310, 0, 502)
+    main.Position = UDim2.new(1, -330, 0.5, -251)
     main.BackgroundColor3 = Color3.fromRGB(18, 22, 31)
     main.BorderSizePixel = 0
     main.Active = true
@@ -1235,7 +1621,7 @@ local function buildUI()
     minBtn.MouseButton1Click:Connect(function()
         minimized = not minimized
         body.Visible = not minimized
-        main.Size = minimized and UDim2.new(0, 310, 0, 38) or UDim2.new(0, 310, 0, 390)
+        main.Size = minimized and UDim2.new(0, 310, 0, 38) or UDim2.new(0, 310, 0, 502)
         minBtn.Text = minimized and "+" or "-"
     end)
 
@@ -1271,10 +1657,100 @@ local function buildUI()
     eggCountLabel.Parent = counterCard
     uiRefs.eggCountLabel = eggCountLabel
 
+    -- My Username Row (Copy to Clipboard)
+    local myUserRow = Instance.new("Frame")
+    myUserRow.Name = "MyUserRow"
+    myUserRow.Size = UDim2.new(1, 0, 0, 32)
+    myUserRow.Position = UDim2.new(0, 0, 0, 62)
+    myUserRow.BackgroundColor3 = Color3.fromRGB(25, 31, 44)
+    myUserRow.BorderSizePixel = 0
+    myUserRow.Parent = body
+    makeCorner(myUserRow, 8)
+    makeStroke(myUserRow, Color3.fromRGB(45, 55, 74), 1)
+
+    local myUserLabel = Instance.new("TextLabel")
+    myUserLabel.Size = UDim2.new(1, -94, 1, 0)
+    myUserLabel.Position = UDim2.new(0, 10, 0, 0)
+    myUserLabel.BackgroundTransparency = 1
+    myUserLabel.Font = Enum.Font.GothamMedium
+    myUserLabel.Text = "Me: " .. LocalPlayer.Name
+    myUserLabel.TextSize = 12
+    myUserLabel.TextColor3 = Color3.fromRGB(203, 213, 225)
+    myUserLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    myUserLabel.TextXAlignment = Enum.TextXAlignment.Left
+    myUserLabel.Parent = myUserRow
+
+    local copyUserBtn = Instance.new("TextButton")
+    copyUserBtn.Name = "CopyUsername"
+    copyUserBtn.Size = UDim2.new(0, 76, 0, 22)
+    copyUserBtn.Position = UDim2.new(1, -82, 0.5, -11)
+    copyUserBtn.BackgroundColor3 = Color3.fromRGB(38, 46, 64)
+    copyUserBtn.Font = Enum.Font.GothamBold
+    copyUserBtn.Text = "Copy User"
+    copyUserBtn.TextSize = 11
+    copyUserBtn.TextColor3 = Color3.fromRGB(226, 232, 240)
+    copyUserBtn.Parent = myUserRow
+    makeCorner(copyUserBtn, 6)
+
+    copyUserBtn.MouseButton1Click:Connect(function()
+        local copyFn = setclipboard or toclipboard or (Clipboard and Clipboard.set)
+        if copyFn then
+            local ok = pcall(copyFn, LocalPlayer.Name)
+            if ok then
+                copyUserBtn.Text = "Copied!"
+                copyUserBtn.BackgroundColor3 = Color3.fromRGB(22, 163, 74)
+                setStatus("Copied username: " .. LocalPlayer.Name, Color3.fromRGB(134, 239, 172))
+                task.delay(1.5, function()
+                    if copyUserBtn and copyUserBtn.Parent then
+                        copyUserBtn.Text = "Copy User"
+                        copyUserBtn.BackgroundColor3 = Color3.fromRGB(38, 46, 64)
+                    end
+                end)
+                return
+            end
+        end
+        setStatus("Clipboard not supported by executor", Color3.fromRGB(251, 191, 36))
+    end)
+
+    -- Trading License Status Row
+    local licenseRow = Instance.new("Frame")
+    licenseRow.Name = "LicenseRow"
+    licenseRow.Size = UDim2.new(1, 0, 0, 30)
+    licenseRow.Position = UDim2.new(0, 0, 0, 100)
+    licenseRow.BackgroundColor3 = Color3.fromRGB(25, 31, 44)
+    licenseRow.BorderSizePixel = 0
+    licenseRow.Parent = body
+    makeCorner(licenseRow, 8)
+    makeStroke(licenseRow, Color3.fromRGB(45, 55, 74), 1)
+
+    local licenseLabel = Instance.new("TextLabel")
+    licenseLabel.Size = UDim2.new(1, -98, 1, 0)
+    licenseLabel.Position = UDim2.new(0, 10, 0, 0)
+    licenseLabel.BackgroundTransparency = 1
+    licenseLabel.Font = Enum.Font.GothamMedium
+    licenseLabel.Text = "Trading License"
+    licenseLabel.TextSize = 12
+    licenseLabel.TextColor3 = Color3.fromRGB(226, 232, 240)
+    licenseLabel.TextXAlignment = Enum.TextXAlignment.Left
+    licenseLabel.Parent = licenseRow
+
+    local licenseBadge = Instance.new("TextLabel")
+    licenseBadge.Name = "LicenseBadge"
+    licenseBadge.Size = UDim2.new(0, 82, 0, 20)
+    licenseBadge.Position = UDim2.new(1, -88, 0.5, -10)
+    licenseBadge.BackgroundColor3 = Color3.fromRGB(71, 85, 105)
+    licenseBadge.Font = Enum.Font.GothamBold
+    licenseBadge.Text = "..."
+    licenseBadge.TextSize = 11
+    licenseBadge.TextColor3 = Color3.fromRGB(255, 255, 255)
+    licenseBadge.Parent = licenseRow
+    makeCorner(licenseBadge, 6)
+    uiRefs.licenseBadge = licenseBadge
+
     -- Auto-Accept Toggle Row
     local acceptRow = Instance.new("Frame")
     acceptRow.Size = UDim2.new(1, 0, 0, 34)
-    acceptRow.Position = UDim2.new(0, 0, 0, 62)
+    acceptRow.Position = UDim2.new(0, 0, 0, 138)
     acceptRow.BackgroundColor3 = Color3.fromRGB(25, 31, 44)
     acceptRow.BorderSizePixel = 0
     acceptRow.Parent = body
@@ -1317,22 +1793,36 @@ local function buildUI()
         setStatus(state.autoAccept and "Auto-Accept enabled" or "Auto-Accept disabled")
     end)
 
-    -- Target User Section
+    -- Target User Section (Single / Bulk Tabs)
     local userHeader = Instance.new("Frame")
     userHeader.Size = UDim2.new(1, 0, 0, 22)
-    userHeader.Position = UDim2.new(0, 0, 0, 104)
+    userHeader.Position = UDim2.new(0, 0, 0, 180)
     userHeader.BackgroundTransparency = 1
     userHeader.Parent = body
 
-    local userTitle = Instance.new("TextLabel")
-    userTitle.Size = UDim2.new(1, -68, 1, 0)
-    userTitle.BackgroundTransparency = 1
-    userTitle.Font = Enum.Font.GothamBold
-    userTitle.Text = "Select User to Send To"
-    userTitle.TextSize = 12
-    userTitle.TextColor3 = Color3.fromRGB(148, 163, 184)
-    userTitle.TextXAlignment = Enum.TextXAlignment.Left
-    userTitle.Parent = userHeader
+    local singleTabBtn = Instance.new("TextButton")
+    singleTabBtn.Name = "SingleTab"
+    singleTabBtn.Size = UDim2.new(0, 74, 0, 20)
+    singleTabBtn.Position = UDim2.new(0, 0, 0, 1)
+    singleTabBtn.BackgroundColor3 = Color3.fromRGB(37, 99, 235)
+    singleTabBtn.Font = Enum.Font.GothamBold
+    singleTabBtn.Text = "Single"
+    singleTabBtn.TextSize = 11
+    singleTabBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+    singleTabBtn.Parent = userHeader
+    makeCorner(singleTabBtn, 5)
+
+    local bulkTabBtn = Instance.new("TextButton")
+    bulkTabBtn.Name = "BulkTab"
+    bulkTabBtn.Size = UDim2.new(0, 96, 0, 20)
+    bulkTabBtn.Position = UDim2.new(0, 78, 0, 1)
+    bulkTabBtn.BackgroundColor3 = Color3.fromRGB(38, 46, 64)
+    bulkTabBtn.Font = Enum.Font.GothamBold
+    bulkTabBtn.Text = "Bulk Paste"
+    bulkTabBtn.TextSize = 11
+    bulkTabBtn.TextColor3 = Color3.fromRGB(203, 213, 225)
+    bulkTabBtn.Parent = userHeader
+    makeCorner(bulkTabBtn, 5)
 
     local refreshBtn = Instance.new("TextButton")
     refreshBtn.Size = UDim2.new(0, 62, 0, 20)
@@ -1345,9 +1835,109 @@ local function buildUI()
     refreshBtn.Parent = userHeader
     makeCorner(refreshBtn, 5)
 
+    local clearBulkBtn = Instance.new("TextButton")
+    clearBulkBtn.Name = "ClearBulk"
+    clearBulkBtn.Size = UDim2.new(0, 62, 0, 20)
+    clearBulkBtn.Position = UDim2.new(1, -62, 0, 1)
+    clearBulkBtn.BackgroundColor3 = Color3.fromRGB(38, 46, 64)
+    clearBulkBtn.Font = Enum.Font.GothamMedium
+    clearBulkBtn.Text = "Clear"
+    clearBulkBtn.TextSize = 11
+    clearBulkBtn.TextColor3 = Color3.fromRGB(203, 213, 225)
+    clearBulkBtn.Visible = false
+    clearBulkBtn.Parent = userHeader
+    makeCorner(clearBulkBtn, 5)
+
+    local bulkContainer = Instance.new("Frame")
+    bulkContainer.Name = "BulkContainer"
+    bulkContainer.Size = UDim2.new(1, 0, 0, 148)
+    bulkContainer.Position = UDim2.new(0, 0, 0, 206)
+    bulkContainer.BackgroundTransparency = 1
+    bulkContainer.Visible = false
+    bulkContainer.Parent = body
+
+    local bulkBoxFrame = Instance.new("Frame")
+    bulkBoxFrame.Size = UDim2.new(1, 0, 0, 124)
+    bulkBoxFrame.BackgroundColor3 = Color3.fromRGB(14, 17, 25)
+    bulkBoxFrame.BorderSizePixel = 0
+    bulkBoxFrame.Parent = bulkContainer
+    makeCorner(bulkBoxFrame, 8)
+    makeStroke(bulkBoxFrame, Color3.fromRGB(45, 55, 74), 1)
+
+    local bulkUsersBox = Instance.new("TextBox")
+    bulkUsersBox.Name = "BulkUsersBox"
+    bulkUsersBox.Size = UDim2.new(1, -14, 1, -12)
+    bulkUsersBox.Position = UDim2.new(0, 7, 0, 6)
+    bulkUsersBox.BackgroundTransparency = 1
+    bulkUsersBox.Font = Enum.Font.GothamMedium
+    bulkUsersBox.Text = ""
+    bulkUsersBox.PlaceholderText = "Paste usernames (1 per line, space, or comma)..."
+    bulkUsersBox.PlaceholderColor3 = Color3.fromRGB(100, 116, 139)
+    bulkUsersBox.TextSize = 12
+    bulkUsersBox.TextColor3 = Color3.fromRGB(248, 250, 252)
+    bulkUsersBox.TextXAlignment = Enum.TextXAlignment.Left
+    bulkUsersBox.TextYAlignment = Enum.TextYAlignment.Top
+    bulkUsersBox.MultiLine = true
+    bulkUsersBox.TextWrapped = true
+    bulkUsersBox.ClearTextOnFocus = false
+    bulkUsersBox.Parent = bulkBoxFrame
+    uiRefs.bulkUsersBox = bulkUsersBox
+
+    local bulkSummaryLabel = Instance.new("TextLabel")
+    bulkSummaryLabel.Name = "BulkSummary"
+    bulkSummaryLabel.Size = UDim2.new(1, 0, 0, 20)
+    bulkSummaryLabel.Position = UDim2.new(0, 0, 0, 128)
+    bulkSummaryLabel.BackgroundTransparency = 1
+    bulkSummaryLabel.Font = Enum.Font.GothamMedium
+    bulkSummaryLabel.Text = "0 users queued"
+    bulkSummaryLabel.TextSize = 11
+    bulkSummaryLabel.TextColor3 = Color3.fromRGB(148, 163, 184)
+    bulkSummaryLabel.TextTruncate = Enum.TextTruncate.AtEnd
+    bulkSummaryLabel.TextXAlignment = Enum.TextXAlignment.Left
+    bulkSummaryLabel.Parent = bulkContainer
+
+    local searchRow = Instance.new("Frame")
+    searchRow.Name = "SearchRow"
+    searchRow.Size = UDim2.new(1, 0, 0, 28)
+    searchRow.Position = UDim2.new(0, 0, 0, 206)
+    searchRow.BackgroundColor3 = Color3.fromRGB(14, 17, 25)
+    searchRow.BorderSizePixel = 0
+    searchRow.Parent = body
+    makeCorner(searchRow, 6)
+    makeStroke(searchRow, Color3.fromRGB(58, 66, 86), 1)
+
+    local searchBox = Instance.new("TextBox")
+    searchBox.Name = "SearchBox"
+    searchBox.Size = UDim2.new(1, -28, 1, 0)
+    searchBox.Position = UDim2.new(0, 8, 0, 0)
+    searchBox.BackgroundTransparency = 1
+    searchBox.Font = Enum.Font.GothamMedium
+    searchBox.Text = ""
+    searchBox.PlaceholderText = "Search username..."
+    searchBox.PlaceholderColor3 = Color3.fromRGB(100, 116, 139)
+    searchBox.TextSize = 12
+    searchBox.TextColor3 = Color3.fromRGB(248, 250, 252)
+    searchBox.TextXAlignment = Enum.TextXAlignment.Left
+    searchBox.ClearTextOnFocus = false
+    searchBox.Parent = searchRow
+    uiRefs.searchBox = searchBox
+
+    local clearSearchBtn = Instance.new("TextButton")
+    clearSearchBtn.Name = "ClearSearch"
+    clearSearchBtn.Size = UDim2.new(0, 20, 0, 20)
+    clearSearchBtn.Position = UDim2.new(1, -24, 0.5, -10)
+    clearSearchBtn.BackgroundColor3 = Color3.fromRGB(38, 46, 64)
+    clearSearchBtn.Font = Enum.Font.GothamBold
+    clearSearchBtn.Text = "X"
+    clearSearchBtn.TextSize = 10
+    clearSearchBtn.TextColor3 = Color3.fromRGB(203, 213, 225)
+    clearSearchBtn.Visible = false
+    clearSearchBtn.Parent = searchRow
+    makeCorner(clearSearchBtn, 5)
+
     local playerList = Instance.new("ScrollingFrame")
     playerList.Size = UDim2.new(1, 0, 0, 114)
-    playerList.Position = UDim2.new(0, 0, 0, 128)
+    playerList.Position = UDim2.new(0, 0, 0, 240)
     playerList.BackgroundColor3 = Color3.fromRGB(14, 17, 25)
     playerList.BorderSizePixel = 0
     playerList.ScrollBarThickness = 5
@@ -1373,7 +1963,7 @@ local function buildUI()
     -- Amount + Send Controls
     local amountRow = Instance.new("Frame")
     amountRow.Size = UDim2.new(1, 0, 0, 32)
-    amountRow.Position = UDim2.new(0, 0, 0, 250)
+    amountRow.Position = UDim2.new(0, 0, 0, 360)
     amountRow.BackgroundTransparency = 1
     amountRow.Parent = body
 
@@ -1426,7 +2016,7 @@ local function buildUI()
 
     local sendBtn = Instance.new("TextButton")
     sendBtn.Size = UDim2.new(1, 0, 0, 34)
-    sendBtn.Position = UDim2.new(0, 0, 0, 288)
+    sendBtn.Position = UDim2.new(0, 0, 0, 398)
     sendBtn.BackgroundColor3 = Color3.fromRGB(37, 99, 235)
     sendBtn.Font = Enum.Font.GothamBold
     sendBtn.Text = "Send 100 Crystal Eggs"
@@ -1454,28 +2044,87 @@ local function buildUI()
         return num > 0 and num or DEFAULT_SEND_AMOUNT
     end
 
+    local function updateBulkSummary()
+        local users = parseBulkUsernames(bulkUsersBox.Text)
+        local inServer = 0
+        for _, u in ipairs(users) do
+            if findPlayerCaseInsensitive(u) then
+                inServer += 1
+            end
+        end
+        if #users == 0 then
+            bulkSummaryLabel.Text = "0 users queued (paste 1 per line or space)"
+            bulkSummaryLabel.TextColor3 = Color3.fromRGB(148, 163, 184)
+        elseif inServer == #users then
+            bulkSummaryLabel.Text = ("%d user(s) queued • all in server"):format(#users)
+            bulkSummaryLabel.TextColor3 = Color3.fromRGB(134, 239, 172)
+        else
+            bulkSummaryLabel.Text = ("%d user(s) • %d in server, %d missing"):format(#users, inServer, #users - inServer)
+            bulkSummaryLabel.TextColor3 = Color3.fromRGB(251, 191, 36)
+        end
+        return users, inServer
+    end
+
+    local function syncSendMode()
+        local isBulk = (state.sendMode == "bulk")
+        searchRow.Visible = not isBulk
+        playerList.Visible = not isBulk
+        refreshBtn.Visible = not isBulk
+        bulkContainer.Visible = isBulk
+        clearBulkBtn.Visible = isBulk
+
+        if isBulk then
+            singleTabBtn.BackgroundColor3 = Color3.fromRGB(38, 46, 64)
+            singleTabBtn.TextColor3 = Color3.fromRGB(203, 213, 225)
+            bulkTabBtn.BackgroundColor3 = Color3.fromRGB(37, 99, 235)
+            bulkTabBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+            updateBulkSummary()
+        else
+            singleTabBtn.BackgroundColor3 = Color3.fromRGB(37, 99, 235)
+            singleTabBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+            bulkTabBtn.BackgroundColor3 = Color3.fromRGB(38, 46, 64)
+            bulkTabBtn.TextColor3 = Color3.fromRGB(203, 213, 225)
+        end
+        updateActionButtons()
+    end
+
     updateActionButtons = function()
         if state.sending then
             sendBtn.Text = "Cancel Send"
             sendBtn.BackgroundColor3 = Color3.fromRGB(220, 38, 38)
         else
             local amt = parsedAmount()
-            if state.selectedPlayer then
-                sendBtn.Text = ("Send %d to %s"):format(amt, state.selectedPlayer)
-                sendBtn.BackgroundColor3 = Color3.fromRGB(37, 99, 235)
+            if state.sendMode == "bulk" then
+                local users, inServer = updateBulkSummary()
+                if #users > 0 then
+                    sendBtn.Text = ("Send %d each to %d user(s) (%d)"):format(amt, #users, amt * #users)
+                    sendBtn.BackgroundColor3 = inServer > 0 and Color3.fromRGB(37, 99, 235) or Color3.fromRGB(51, 65, 85)
+                else
+                    sendBtn.Text = ("Paste Users (Send %d each)"):format(amt)
+                    sendBtn.BackgroundColor3 = Color3.fromRGB(51, 65, 85)
+                end
             else
-                sendBtn.Text = ("Select a User (Send %d)"):format(amt)
-                sendBtn.BackgroundColor3 = Color3.fromRGB(51, 65, 85)
+                if state.selectedPlayer then
+                    sendBtn.Text = ("Send %d to %s"):format(amt, state.selectedPlayer)
+                    sendBtn.BackgroundColor3 = Color3.fromRGB(37, 99, 235)
+                else
+                    sendBtn.Text = ("Select a User (Send %d)"):format(amt)
+                    sendBtn.BackgroundColor3 = Color3.fromRGB(51, 65, 85)
+                end
             end
         end
     end
 
+    local lastFiltered = {}
     local function rebuildPlayerList()
         for _, item in ipairs(playerList:GetChildren()) do
             if item:IsA("TextButton") or item:IsA("TextLabel") then
                 item:Destroy()
             end
         end
+
+        local query = string.lower(string.gsub(searchBox.Text or "", "^%s*(.-)%s*$", "%1"))
+        clearSearchBtn.Visible = (searchBox.Text ~= "")
 
         local others = {}
         for _, plr in ipairs(Players:GetPlayers()) do
@@ -1496,17 +2145,27 @@ local function buildUI()
             state.selectedPlayer = others[1].Name
         end
 
-        if #others == 0 then
+        local filtered = {}
+        for _, plr in ipairs(others) do
+            if query == ""
+                or string.find(string.lower(plr.Name), query, 1, true)
+                or string.find(string.lower(plr.DisplayName), query, 1, true) then
+                table.insert(filtered, plr)
+            end
+        end
+        lastFiltered = filtered
+
+        if #others == 0 or #filtered == 0 then
             local empty = Instance.new("TextLabel")
             empty.Size = UDim2.new(1, 0, 0, 26)
             empty.BackgroundTransparency = 1
             empty.Font = Enum.Font.GothamMedium
-            empty.Text = "No other players in server"
+            empty.Text = #others == 0 and "No other players in server" or "No matching players"
             empty.TextSize = 12
             empty.TextColor3 = Color3.fromRGB(100, 116, 139)
             empty.Parent = playerList
         else
-            for idx, plr in ipairs(others) do
+            for idx, plr in ipairs(filtered) do
                 local selected = (state.selectedPlayer == plr.Name)
                 local row = Instance.new("TextButton")
                 row.Name = plr.Name
@@ -1535,6 +2194,20 @@ local function buildUI()
         updateActionButtons()
     end
 
+    searchBox:GetPropertyChangedSignal("Text"):Connect(function()
+        rebuildPlayerList()
+    end)
+    searchBox.FocusLost:Connect(function(enterPressed)
+        if enterPressed and #lastFiltered == 1 then
+            state.selectedPlayer = lastFiltered[1].Name
+            rebuildPlayerList()
+            updateActionButtons()
+        end
+    end)
+    clearSearchBtn.MouseButton1Click:Connect(function()
+        searchBox.Text = ""
+    end)
+
     preset100.MouseButton1Click:Connect(function()
         amountBox.Text = "100"
         updateActionButtons()
@@ -1551,6 +2224,22 @@ local function buildUI()
         refreshEggCounter()
     end)
 
+    singleTabBtn.MouseButton1Click:Connect(function()
+        state.sendMode = "single"
+        syncSendMode()
+    end)
+    bulkTabBtn.MouseButton1Click:Connect(function()
+        state.sendMode = "bulk"
+        syncSendMode()
+    end)
+    clearBulkBtn.MouseButton1Click:Connect(function()
+        bulkUsersBox.Text = ""
+        updateActionButtons()
+    end)
+    bulkUsersBox:GetPropertyChangedSignal("Text"):Connect(function()
+        updateActionButtons()
+    end)
+
     sendBtn.MouseButton1Click:Connect(function()
         if state.sending then
             state.cancelSend = true
@@ -1561,9 +2250,14 @@ local function buildUI()
             setStatus("Still finishing startup...", Color3.fromRGB(251, 191, 36))
             return
         end
-        local target = state.selectedPlayer
         local amt = parsedAmount()
-        task.spawn(sendCrystalEggs, target, amt)
+        if state.sendMode == "bulk" then
+            local users = parseBulkUsernames(bulkUsersBox.Text)
+            task.spawn(sendCrystalEggsBulk, users, amt)
+        else
+            local target = state.selectedPlayer
+            task.spawn(sendCrystalEggs, target, amt)
+        end
     end)
 
     closeBtn.MouseButton1Click:Connect(function()
@@ -1578,6 +2272,7 @@ local function buildUI()
     end))
 
     rebuildPlayerList()
+    syncSendMode()
 end
 
 -- Expose global controls
@@ -1586,10 +2281,16 @@ getgenv().AutoTrade = {
     crystalEggIds = crystalEggIds,
     receiveOneTrade = receiveOneTrade,
     sendCrystalEggs = sendCrystalEggs,
+    sendCrystalEggsBulk = sendCrystalEggsBulk,
     ensureTradingEveryone = ensureTradingEveryone,
+    hasTradeLicense = hasTradeLicense,
+    ensureTradeLicense = ensureTradeLicense,
     closeStartupPopups = closeStartupPopups,
     closePetDiscoveryApp = closePetDiscoveryApp,
     closeStarterPackPopup = closeStarterPackPopup,
+    closeThemeColorDialog = closeThemeColorDialog,
+    closeMerchPopUpApp = closeMerchPopUpApp,
+    closeDailyDiscountsDialog = closeDailyDiscountsDialog,
     stop = function()
         getgenv().AutoTradeRunning = false
         state.cancelSend = true
@@ -1617,6 +2318,14 @@ closeStartupPopups()
 
 setStatus("Setting Trading = Everyone...", Color3.fromRGB(253, 224, 71))
 ensureTradingEveryone()
+
+if not hasTradeLicense() then
+    local licOk, licErr = pcall(ensureTradeLicense)
+    if not licOk then
+        warn("[AutoTrade] Auto Trading License failed: " .. tostring(licErr))
+    end
+end
+
 refreshEggCounter()
 
 state.ready = true
