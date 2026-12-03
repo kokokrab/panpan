@@ -14,6 +14,7 @@ getgenv().AutoTradeRunning = true
 
 -- ===================== CONFIG =====================
 local LOAD_WAIT_TIMEOUT = 120 -- max seconds to wait for Adopt Me to finish loading
+local POST_LOAD_SETTLE = 3 -- short settle after loading screen clears before touching Adopt Me modules
 local EGG_KIND = "pet_recycler_2025_crystal_egg"
 local MAX_TRADE_SLOTS = 18
 local DEFAULT_SEND_AMOUNT = 100
@@ -24,8 +25,13 @@ local OFFER_COOLDOWN = 6
 local UI_NAME = "AutoTradeUI"
 -- ==================================================
 
-if not game:IsLoaded() then
-    game.Loaded:Wait()
+local function isStillActive()
+    return getgenv().AutoTradeRunning and getgenv().AutoTradeRunId == runId
+end
+
+while not game:IsLoaded() do
+    if not isStillActive() then return end
+    task.wait(0.5)
 end
 
 local Players = game:GetService("Players")
@@ -35,13 +41,9 @@ local CoreGui = game:GetService("CoreGui")
 local UserInputService = game:GetService("UserInputService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
 
-local function isStillActive()
-    return getgenv().AutoTradeRunning and getgenv().AutoTradeRunId == runId
-end
-
 while not Players.LocalPlayer do
     if not isStillActive() then return end
-    task.wait(0.1)
+    task.wait(0.25)
 end
 local LocalPlayer = Players.LocalPlayer
 
@@ -55,39 +57,45 @@ local function isGuiVisibleEarly(gui, root)
     return cur == root
 end
 
+local function hasActiveLoadingScreen(playerGui)
+    for _, gui in ipairs(playerGui:GetChildren()) do
+        if gui:IsA("ScreenGui") and gui.Enabled then
+            local name = string.lower(gui.Name)
+            if string.find(name, "loading", 1, true) then
+                for _, childObj in ipairs(gui:GetChildren()) do
+                    if childObj:IsA("GuiObject") and childObj.Visible then
+                        return true
+                    end
+                end
+            end
+        end
+    end
+    return false
+end
+
+-- Pure instance/GUI check only (no require() or GetDescendants()) so we never deadlock
+-- Adopt Me's module loader or freeze mobile executors during auto-execute.
 local function isAdoptMeReady()
     local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
     if not playerGui then return false end
-    if not ReplicatedStorage:FindFirstChild("Fsys") or not ReplicatedStorage:FindFirstChild("API") then
+    if hasActiveLoadingScreen(playerGui) then return false end
+
+    if not ReplicatedStorage:FindFirstChild("Fsys") then return false end
+    local api = ReplicatedStorage:FindFirstChild("API")
+    if not api or not api:FindFirstChild("SettingsAPI/SetSetting") then
         return false
     end
 
     -- 1. News / Play screen is visible (finished loading into menu)
     local newsApp = playerGui:FindFirstChild("NewsApp")
-    if newsApp then
+    if newsApp and newsApp:IsA("ScreenGui") and newsApp.Enabled then
         local enc = newsApp:FindFirstChild("EnclosingFrame")
         local main = enc and enc:FindFirstChild("MainFrame")
         local btns = main and main:FindFirstChild("Buttons")
         local playBtn = btns and btns:FindFirstChild("PlayButton")
-        if playBtn and isGuiVisibleEarly(playBtn, playerGui) then
+        if (playBtn and isGuiVisibleEarly(playBtn, playerGui))
+            or (main and isGuiVisibleEarly(main, playerGui)) then
             return true
-        end
-        for _, obj in ipairs(newsApp:GetDescendants()) do
-            if (obj:IsA("TextButton") or obj:IsA("ImageButton")) and isGuiVisibleEarly(obj, playerGui) then
-                local raw = obj:IsA("TextButton") and obj.Text or ""
-                if raw == "" then
-                    for _, desc in ipairs(obj:GetDescendants()) do
-                        if desc:IsA("TextLabel") and desc.Visible and desc.Text ~= "" then
-                            raw = desc.Text
-                            break
-                        end
-                    end
-                end
-                local norm = string.gsub(string.lower(raw), "[%s%p]+", "")
-                if norm == "play" or norm == "bermain" then
-                    return true
-                end
-            end
         end
     end
 
@@ -99,25 +107,14 @@ local function isAdoptMeReady()
         return true
     end
 
-    -- 3. Already spawned in-world with ClientData inventory loaded
+    -- 3. Already spawned in-world with main Adopt Me HUD active
     local char = LocalPlayer.Character
     if char and char:FindFirstChild("HumanoidRootPart") then
-        local newFolder = ReplicatedStorage:FindFirstChild("new")
-        local modules = newFolder and newFolder:FindFirstChild("modules")
-        local legacyLoadMod = modules and modules:FindFirstChild("LegacyLoad")
-        if legacyLoadMod then
-            local oldId = getthreadidentity and getthreadidentity()
-            if setthreadidentity then setthreadidentity(2) end
-            local ok, hasInv = pcall(function()
-                local ClientData = require(legacyLoadMod)("ClientData")
-                local data = ClientData and ClientData.get_data()
-                local own = data and (data[LocalPlayer.Name] or data)
-                return type(own) == "table" and type(own.inventory) == "table"
-            end)
-            if setthreadidentity and oldId then setthreadidentity(oldId) end
-            if ok and hasInv then
-                return true
-            end
+        local bucksGui = playerGui:FindFirstChild("BucksIndicatorApp")
+        local backpackGui = playerGui:FindFirstChild("BackpackApp")
+        if (bucksGui and bucksGui:IsA("ScreenGui") and bucksGui.Enabled)
+            or (backpackGui and backpackGui:IsA("ScreenGui") and backpackGui.Enabled) then
+            return true
         end
     end
 
@@ -133,9 +130,13 @@ if not isAdoptMeReady() then
             warn("[AutoTrade] Load wait timed out; continuing anyway.")
             break
         end
+        task.wait(0.5)
+    end
+    local settleUntil = os.clock() + POST_LOAD_SETTLE
+    while os.clock() < settleUntil do
+        if not isStillActive() then return end
         task.wait(0.25)
     end
-    task.wait(0.5)
 end
 
 local state = {
