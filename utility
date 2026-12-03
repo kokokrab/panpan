@@ -13,7 +13,7 @@ getgenv().AutoTradeRunId = runId
 getgenv().AutoTradeRunning = true
 
 -- ===================== CONFIG =====================
-local STARTUP_DELAY = 30 -- seconds to wait before executing
+local LOAD_WAIT_TIMEOUT = 120 -- max seconds to wait for Adopt Me to finish loading
 local EGG_KIND = "pet_recycler_2025_crystal_egg"
 local MAX_TRADE_SLOTS = 18
 local DEFAULT_SEND_AMOUNT = 100
@@ -28,22 +28,115 @@ if not game:IsLoaded() then
     game.Loaded:Wait()
 end
 
-if STARTUP_DELAY > 0 then
-    print(("[AutoTrade] Waiting %ds before starting..."):format(STARTUP_DELAY))
-    local waitUntil = os.clock() + STARTUP_DELAY
-    while os.clock() < waitUntil do
-        if not getgenv().AutoTradeRunning or getgenv().AutoTradeRunId ~= runId then return end
-        task.wait(0.25)
-    end
-end
-
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local StarterGui = game:GetService("StarterGui")
 local CoreGui = game:GetService("CoreGui")
 local UserInputService = game:GetService("UserInputService")
 local VirtualInputManager = game:GetService("VirtualInputManager")
+
+local function isStillActive()
+    return getgenv().AutoTradeRunning and getgenv().AutoTradeRunId == runId
+end
+
+while not Players.LocalPlayer do
+    if not isStillActive() then return end
+    task.wait(0.1)
+end
 local LocalPlayer = Players.LocalPlayer
+
+local function isGuiVisibleEarly(gui, root)
+    local cur = gui
+    while cur and cur ~= root do
+        if cur:IsA("GuiObject") and not cur.Visible then return false end
+        if cur:IsA("LayerCollector") and not cur.Enabled then return false end
+        cur = cur.Parent
+    end
+    return cur == root
+end
+
+local function isAdoptMeReady()
+    local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if not playerGui then return false end
+    if not ReplicatedStorage:FindFirstChild("Fsys") or not ReplicatedStorage:FindFirstChild("API") then
+        return false
+    end
+
+    -- 1. News / Play screen is visible (finished loading into menu)
+    local newsApp = playerGui:FindFirstChild("NewsApp")
+    if newsApp then
+        local enc = newsApp:FindFirstChild("EnclosingFrame")
+        local main = enc and enc:FindFirstChild("MainFrame")
+        local btns = main and main:FindFirstChild("Buttons")
+        local playBtn = btns and btns:FindFirstChild("PlayButton")
+        if playBtn and isGuiVisibleEarly(playBtn, playerGui) then
+            return true
+        end
+        for _, obj in ipairs(newsApp:GetDescendants()) do
+            if (obj:IsA("TextButton") or obj:IsA("ImageButton")) and isGuiVisibleEarly(obj, playerGui) then
+                local raw = obj:IsA("TextButton") and obj.Text or ""
+                if raw == "" then
+                    for _, desc in ipairs(obj:GetDescendants()) do
+                        if desc:IsA("TextLabel") and desc.Visible and desc.Text ~= "" then
+                            raw = desc.Text
+                            break
+                        end
+                    end
+                end
+                local norm = string.gsub(string.lower(raw), "[%s%p]+", "")
+                if norm == "play" or norm == "bermain" then
+                    return true
+                end
+            end
+        end
+    end
+
+    -- 2. Spawn Chooser is visible (already past News)
+    local dialogApp = playerGui:FindFirstChild("DialogApp")
+    local dialog = dialogApp and dialogApp:FindFirstChild("Dialog")
+    local spawnChooser = dialog and dialog:FindFirstChild("SpawnChooserDialog")
+    if spawnChooser and isGuiVisibleEarly(spawnChooser, playerGui) then
+        return true
+    end
+
+    -- 3. Already spawned in-world with ClientData inventory loaded
+    local char = LocalPlayer.Character
+    if char and char:FindFirstChild("HumanoidRootPart") then
+        local newFolder = ReplicatedStorage:FindFirstChild("new")
+        local modules = newFolder and newFolder:FindFirstChild("modules")
+        local legacyLoadMod = modules and modules:FindFirstChild("LegacyLoad")
+        if legacyLoadMod then
+            local oldId = getthreadidentity and getthreadidentity()
+            if setthreadidentity then setthreadidentity(2) end
+            local ok, hasInv = pcall(function()
+                local ClientData = require(legacyLoadMod)("ClientData")
+                local data = ClientData and ClientData.get_data()
+                local own = data and (data[LocalPlayer.Name] or data)
+                return type(own) == "table" and type(own.inventory) == "table"
+            end)
+            if setthreadidentity and oldId then setthreadidentity(oldId) end
+            if ok and hasInv then
+                return true
+            end
+        end
+    end
+
+    return false
+end
+
+if not isAdoptMeReady() then
+    print("[AutoTrade] Waiting for Adopt Me to finish loading...")
+    local deadline = os.clock() + LOAD_WAIT_TIMEOUT
+    while not isAdoptMeReady() do
+        if not isStillActive() then return end
+        if os.clock() >= deadline then
+            warn("[AutoTrade] Load wait timed out; continuing anyway.")
+            break
+        end
+        task.wait(0.25)
+    end
+    task.wait(0.5)
+end
 
 local state = {
     autoAccept = DEFAULT_AUTO_ACCEPT,
