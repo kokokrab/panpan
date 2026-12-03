@@ -150,7 +150,7 @@ https://www.roblox.com/share?code=c7298fe6229e804d8d4dec93f688d7ea&type=Server
 "
 
 # Environment overrides; webhook notifications are enabled by default.
-HOP_DELAY=${HOP_DELAY:-330}
+HOP_DELAY=${HOP_DELAY:-230}
 HOME_DELAY=${HOME_DELAY:-2}
 LAUNCH_DELAY=${LAUNCH_DELAY:-8}
 RETRY_DELAY=${RETRY_DELAY:-3}
