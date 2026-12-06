@@ -155,7 +155,7 @@ HOME_DELAY=${HOME_DELAY:-2}
 LAUNCH_DELAY=${LAUNCH_DELAY:-8}
 RETRY_DELAY=${RETRY_DELAY:-3}
 MAX_RETRIES=${MAX_RETRIES:-3}
-EXIT_LEAD_TIME=${EXIT_LEAD_TIME:-5}
+EXIT_LEAD_TIME=${EXIT_LEAD_TIME:-15}
 HOP_EXIT_FILE=${HOP_EXIT_FILE:-"/storage/emulated/0/Delta/Workspace/hop_exit.txt"}
 WEBHOOK_URL=${WEBHOOK_URL:-"https://discord.com/api/webhooks/1484573967997206678/Tpix_g8c4U-uaknycIFNUZ3t5UN26rzOq6DNimebAjecDtAdDzwJhAXLZUKRcfwAzZXF"}
 
@@ -169,7 +169,7 @@ Usage: bash Hopper.sh [--group 1-6] [--once] [--dry-run] [--notify | --no-notify
   --dry-run   Show server order without Android commands, waits, or webhooks.
   --notify    Enable Discord notifications (default; requires jq/curl).
   --no-notify Disable Discord notifications.
-Environment: HOP_DELAY=230 HOME_DELAY=2 LAUNCH_DELAY=8 RETRY_DELAY=3 MAX_RETRIES=3 EXIT_LEAD_TIME=5
+Environment: HOP_DELAY=230 HOME_DELAY=2 LAUNCH_DELAY=8 RETRY_DELAY=3 MAX_RETRIES=3 EXIT_LEAD_TIME=15
 Foreground detection confirms only that Roblox is visible, not a server join.
 HELP
 }
