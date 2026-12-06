@@ -102,17 +102,46 @@ local function isGuiVisibleEarly(gui, root)
     return cur == root
 end
 
-local function hasActiveLoadingScreen(playerGui)
-    for _, gui in ipairs(playerGui:GetChildren()) do
-        if gui:IsA("ScreenGui") and gui.Enabled then
-            local name = string.lower(gui.Name)
-            if string.find(name, "loading", 1, true)
-                or string.find(name, "splash", 1, true)
-                or string.find(name, "preload", 1, true)
-                or string.find(name, "saveload", 1, true) then
-                for _, childObj in ipairs(gui:GetChildren()) do
-                    if childObj:IsA("GuiObject") and childObj.Visible then
+local LOADING_TEXT_PATTERNS = {
+    "loading save",
+    "loading house",
+    "loading game",
+    "loading data",
+    "loading assets",
+    "waiting for your last server",
+    "close your save",
+}
+
+local SKIP_LOADING_SCAN_GUIS = {
+    [UI_NAME] = true,
+    BackpackApp = true,
+    TradeApp = true,
+    JournalApp = true,
+    AvatarEditorApp = true,
+    HouseEditorApp = true,
+    FriendsApp = true,
+    SettingsApp = true,
+    BucksIndicatorApp = true,
+    AilmentsMonitorApp = true,
+}
+
+local function hasVisibleCoverChild(gui)
+    for _, childObj in ipairs(gui:GetChildren()) do
+        if childObj:IsA("GuiObject") and childObj.Visible then
+            local size = childObj.AbsoluteSize
+            if size.X >= 200 and size.Y >= 200 then
+                if childObj:IsA("ImageLabel") or childObj:IsA("ImageButton") then
+                    if childObj.ImageTransparency < 0.95 or childObj.BackgroundTransparency < 0.95 then
                         return true
+                    end
+                elseif childObj.BackgroundTransparency < 0.95 then
+                    return true
+                else
+                    -- Container Frame with visible full-screen children
+                    for _, sub in ipairs(childObj:GetChildren()) do
+                        if sub:IsA("GuiObject") and sub.Visible and sub.AbsoluteSize.X >= 200 and sub.AbsoluteSize.Y >= 200 then
+                            return true
+                        end
                     end
                 end
             end
@@ -121,7 +150,36 @@ local function hasActiveLoadingScreen(playerGui)
     return false
 end
 
--- Pure instance/GUI check only (no require() or GetDescendants()) so we never deadlock
+local function hasActiveLoadingScreen(playerGui)
+    for _, gui in ipairs(playerGui:GetChildren()) do
+        if gui:IsA("ScreenGui") and gui.Enabled and not SKIP_LOADING_SCAN_GUIS[gui.Name] then
+            local name = string.lower(gui.Name)
+            if (string.find(name, "load", 1, true)
+                or string.find(name, "splash", 1, true)
+                or string.find(name, "intro", 1, true))
+                and hasVisibleCoverChild(gui) then
+                return true
+            end
+
+            -- Catch Adopt Me's "LOADING SAVE", "[10] Loading house", and 90s save-lock
+            -- overlays regardless of what the ScreenGui is named.
+            for _, desc in ipairs(gui:GetDescendants()) do
+                if desc:IsA("TextLabel") and desc.Text ~= "" and desc.TextTransparency < 0.95
+                    and isGuiVisibleEarly(desc, playerGui) then
+                    local lowerText = string.lower(desc.Text)
+                    for _, pattern in ipairs(LOADING_TEXT_PATTERNS) do
+                        if string.find(lowerText, pattern, 1, true) then
+                            return true
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return false
+end
+
+-- Pure instance/GUI check only (no require() calls) so we never deadlock
 -- Adopt Me's module loader or freeze mobile executors during auto-execute.
 local function isAdoptMeReady()
     local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
@@ -141,8 +199,7 @@ local function isAdoptMeReady()
         local main = enc and enc:FindFirstChild("MainFrame")
         local btns = main and main:FindFirstChild("Buttons")
         local playBtn = btns and btns:FindFirstChild("PlayButton")
-        if (playBtn and isGuiVisibleEarly(playBtn, playerGui))
-            or (main and isGuiVisibleEarly(main, playerGui)) then
+        if playBtn and isGuiVisibleEarly(playBtn, playerGui) then
             return true
         end
     end
@@ -172,19 +229,27 @@ end
 if not isAdoptMeReady() then
     print("[AutoTrade] Waiting for Adopt Me to finish loading...")
     local deadline = os.clock() + LOAD_WAIT_TIMEOUT
-    while not isAdoptMeReady() do
-        if not isStillActive() then return end
+    local readySince = nil
+    while isStillActive() do
+        if isAdoptMeReady() then
+            readySince = readySince or os.clock()
+            if os.clock() - readySince >= POST_LOAD_SETTLE then
+                break
+            end
+        else
+            readySince = nil
+        end
         if os.clock() >= deadline then
-            warn("[AutoTrade] Load wait timed out; continuing anyway.")
+            warn("[AutoTrade] Adopt Me still loading after timeout; waiting for hop exit signal.")
+            while isStillActive() and not isAdoptMeReady() do
+                task.wait(1.0)
+            end
+            if not isStillActive() then return end
             break
         end
-        task.wait(0.5)
+        task.wait(1.0)
     end
-    local settleUntil = os.clock() + POST_LOAD_SETTLE
-    while os.clock() < settleUntil do
-        if not isStillActive() then return end
-        task.wait(0.25)
-    end
+    if not isStillActive() then return end
 end
 
 local state = {
