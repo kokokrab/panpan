@@ -8,7 +8,7 @@ GROUP_1_SERVERS="
 https://www.roblox.com/share?code=340687815ff27648ab91e1de7bfab130&type=Server
 https://www.roblox.com/share?code=fb4fa677d2e03140bf9bfb5a1c0d7621&type=Server
 https://www.roblox.com/share?code=3f41369807fa28428989cd0b19a7bcd3&type=Server
-https://www.roblox.com/share?code=9c7befe094a62b4385ad2d2cff539a45&type=Server
+https://www.roblox.com/share?code=9c7befe094e2b4385ad2d2cff539a45&type=Server
 https://www.roblox.com/share?code=04218d00b5f7074bae849b60030b85a0&type=Server
 https://www.roblox.com/share?code=d1b2448c864e3d468b75421ec899776e&type=Server
 https://www.roblox.com/share?code=103b90743503c449a21095f264514166&type=Server
@@ -155,6 +155,8 @@ HOME_DELAY=${HOME_DELAY:-2}
 LAUNCH_DELAY=${LAUNCH_DELAY:-8}
 RETRY_DELAY=${RETRY_DELAY:-3}
 MAX_RETRIES=${MAX_RETRIES:-3}
+EXIT_LEAD_TIME=${EXIT_LEAD_TIME:-5}
+HOP_EXIT_FILE=${HOP_EXIT_FILE:-"/storage/emulated/0/Delta/Workspace/hop_exit.txt"}
 WEBHOOK_URL=${WEBHOOK_URL:-"https://discord.com/api/webhooks/1484573967997206678/Tpix_g8c4U-uaknycIFNUZ3t5UN26rzOq6DNimebAjecDtAdDzwJhAXLZUKRcfwAzZXF"}
 
 log() { printf '%s\n' "$*"; }
@@ -167,9 +169,25 @@ Usage: bash Hopper.sh [--group 1-6] [--once] [--dry-run] [--notify | --no-notify
   --dry-run   Show server order without Android commands, waits, or webhooks.
   --notify    Enable Discord notifications (default; requires jq/curl).
   --no-notify Disable Discord notifications.
-Environment: HOP_DELAY=500 HOME_DELAY=2 LAUNCH_DELAY=8 RETRY_DELAY=3 MAX_RETRIES=3
+Environment: HOP_DELAY=230 HOME_DELAY=2 LAUNCH_DELAY=8 RETRY_DELAY=3 MAX_RETRIES=3 EXIT_LEAD_TIME=5
 Foreground detection confirms only that Roblox is visible, not a server join.
 HELP
+}
+
+clear_hop_exit_signal() {
+  [[ -n $HOP_EXIT_FILE ]] || return 0
+  rm -f "$HOP_EXIT_FILE" 2>/dev/null || true
+}
+
+signal_hop_exit() {
+  [[ -n $HOP_EXIT_FILE ]] || return 0
+  local dir
+  dir=$(dirname "$HOP_EXIT_FILE")
+  if mkdir -p "$dir" 2>/dev/null && printf '%s\n' "$(date +%s)" > "$HOP_EXIT_FILE" 2>/dev/null; then
+    log "Signaled Lua script to exit game (waiting ${1:-$EXIT_LEAD_TIME}s before next hop)..."
+  else
+    log "Warning: could not write hop exit signal ($HOP_EXIT_FILE); continuing." >&2
+  fi
 }
 
 send_webhook() {
@@ -212,7 +230,7 @@ main() {
     esac
   done
 
-  for option in HOP_DELAY HOME_DELAY LAUNCH_DELAY RETRY_DELAY MAX_RETRIES; do
+  for option in HOP_DELAY HOME_DELAY LAUNCH_DELAY RETRY_DELAY MAX_RETRIES EXIT_LEAD_TIME; do
     value=${!option}
     [[ $value =~ ^[0-9]{1,6}$ ]] || fail "$option must be an integer from 0 to 999999."
     printf -v "$option" '%d' "$((10#$value))"
@@ -272,8 +290,8 @@ main() {
     fi
   fi
 
-  trap 'printf "\nStopped.\n"; exit 130' INT
-  trap 'printf "\nStopped.\n"; exit 143' TERM
+  trap 'clear_hop_exit_signal; printf "\nStopped.\n"; exit 130' INT
+  trap 'clear_hop_exit_signal; printf "\nStopped.\n"; exit 143' TERM
   log "Loaded $total servers from [$group_name]"
   send_webhook "[$group_name] Started with $total servers"
   while true; do
@@ -285,6 +303,7 @@ main() {
         log "$server"
         continue
       fi
+      clear_hop_exit_signal
       visible=0
       for ((attempt=1; attempt<=MAX_RETRIES; attempt++)); do
         log "Attempt $attempt/$MAX_RETRIES"
@@ -316,7 +335,22 @@ main() {
           send_webhook "[$group_name] Launch command sent ($index/$total); foreground and server join unverified"
         fi
         # No final dwell is needed when exiting a single pass.
-        if (( ! once || index < total )); then sleep "$HOP_DELAY"; fi
+        if (( ! once || index < total )); then
+          if (( EXIT_LEAD_TIME > 0 && HOP_DELAY > 0 )); then
+            local dwell=$(( HOP_DELAY - EXIT_LEAD_TIME ))
+            local lead=$EXIT_LEAD_TIME
+            if (( dwell > 0 )); then
+              sleep "$dwell"
+            else
+              lead=$HOP_DELAY
+            fi
+            signal_hop_exit "$lead"
+            sleep "$lead"
+            clear_hop_exit_signal
+          else
+            sleep "$HOP_DELAY"
+          fi
+        fi
       else
         ((failures+=1))
         log "Failed to bring Roblox to the foreground ($index/$total)."
