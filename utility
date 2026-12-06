@@ -953,24 +953,35 @@ local function spawnChooserVisible()
     return spawnChooserRoot() ~= nil
 end
 
+local function waitUntilLoadingClears(timeout)
+    local playerGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+    if not playerGui then return end
+    local deadline = os.clock() + (timeout or 60)
+    while isStillActive() and hasActiveLoadingScreen(playerGui) and os.clock() < deadline do
+        task.wait(0.5)
+    end
+end
+
 local function enterWorld()
     LocalPlayer:WaitForChild("PlayerGui")
+    waitUntilLoadingClears(60)
     local playStartedAt = os.clock()
-    local playDeadline = playStartedAt + 30
+    local playDeadline = playStartedAt + 45
     local clickedPlay = false
     repeat
         local playButton = newsPlayButton()
         if playButton then
             clickedPlay = true
+            -- Fire only one click method at a time so Adopt Me doesn't double-enter house loading.
             clickWrappedButton(playButton)
-            if firesignal then
-                pcall(firesignal, playButton.MouseButton1Click)
+            task.wait(1.0)
+            if newsPlayButton() and firesignal then
                 pcall(firesignal, playButton.Activated)
+                task.wait(1.0)
             end
-            task.wait(0.75)
-            if newsPlayButton() then
+            if newsPlayButton() and not hasActiveLoadingScreen(LocalPlayer.PlayerGui) then
                 closeNewsAppDirectly()
-                task.wait(0.25)
+                task.wait(0.5)
             end
             if newsPlayButton() == nil then break end
         else
@@ -986,6 +997,7 @@ local function enterWorld()
     assert(newsPlayButton() == nil, "Could not close the Adopt Me news panel with Play")
     if clickedPlay then
         notify("Closed news panel with Play")
+        waitUntilLoadingClears(60)
     end
 
     closeStartupPopups()
@@ -1000,6 +1012,7 @@ local function enterWorld()
                 return not spawnChooserVisible()
             end, 10)
             notify("Spawned at Home")
+            waitUntilLoadingClears(60)
             return waitFor("Adopt Me API", function()
                 return ReplicatedStorage:FindFirstChild("API")
             end, 30)
@@ -1029,14 +1042,18 @@ local function watchLateWorldEntry()
         if playButton then
             newsWasVisible = true
             clickWrappedButton(playButton)
-            if firesignal then
+            task.wait(1.0)
+            if newsPlayButton() and firesignal then
                 pcall(firesignal, playButton.Activated)
-                pcall(firesignal, playButton.MouseButton1Click)
+                task.wait(1.0)
             end
-            task.wait(0.35)
-            if newsPlayButton() then physicallyClickButton(playButton) end
-            task.wait(0.4)
-            if newsPlayButton() then closeNewsAppDirectly() end
+            if newsPlayButton() then
+                physicallyClickButton(playButton)
+                task.wait(0.75)
+            end
+            if newsPlayButton() and not hasActiveLoadingScreen(LocalPlayer.PlayerGui) then
+                closeNewsAppDirectly()
+            end
         elseif newsWasVisible then
             newsWasVisible = false
             notify("Closed late-loading news panel with Play")
@@ -1046,15 +1063,15 @@ local function watchLateWorldEntry()
         if home then
             chooserWasVisible = true
             clickWrappedButton(home)
-            task.wait(0.3)
+            task.wait(0.75)
             if spawnChooserVisible() then physicallyClickButton(home) end
-            task.wait(0.35)
+            task.wait(0.5)
         elseif chooserWasVisible then
             chooserWasVisible = false
             notify("Selected Home on late-loading spawn chooser")
         end
 
-        task.wait(0.25)
+        task.wait(0.35)
     end
 end
 
@@ -2486,9 +2503,9 @@ getgenv().AutoTrade = {
 buildUI()
 setStatus("Clearing startup popups...", Color3.fromRGB(253, 224, 71))
 
+enterWorld()
 task.spawn(watchLateWorldEntry)
 task.spawn(watchLateStarRewardsPopup)
-enterWorld()
 loadClientData()
 closeStartupPopups()
 
