@@ -13,7 +13,7 @@ getgenv().AutoTradeRunId = runId
 getgenv().AutoTradeRunning = true
 
 -- ===================== CONFIG =====================
-local LOAD_WAIT_TIMEOUT = 120 -- max seconds to wait for Adopt Me to finish loading
+local LOAD_WAIT_TIMEOUT = 150 -- max seconds to wait for Adopt Me to finish loading (covers 90s save-lock screen)
 local POST_LOAD_SETTLE = 3 -- short settle after loading screen clears before touching Adopt Me modules
 local HOP_EXIT_FILE = "hop_exit.txt" -- signal file written by Hopper.sh in Delta/Workspace before hopping
 local HOP_EXIT_POLL = 0.5 -- seconds between checking for hop exit signal
@@ -106,7 +106,10 @@ local function hasActiveLoadingScreen(playerGui)
     for _, gui in ipairs(playerGui:GetChildren()) do
         if gui:IsA("ScreenGui") and gui.Enabled then
             local name = string.lower(gui.Name)
-            if string.find(name, "loading", 1, true) then
+            if string.find(name, "loading", 1, true)
+                or string.find(name, "splash", 1, true)
+                or string.find(name, "preload", 1, true)
+                or string.find(name, "saveload", 1, true) then
                 for _, childObj in ipairs(gui:GetChildren()) do
                     if childObj:IsA("GuiObject") and childObj.Visible then
                         return true
