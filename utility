@@ -15,6 +15,8 @@ getgenv().AutoTradeRunning = true
 -- ===================== CONFIG =====================
 local LOAD_WAIT_TIMEOUT = 120 -- max seconds to wait for Adopt Me to finish loading
 local POST_LOAD_SETTLE = 3 -- short settle after loading screen clears before touching Adopt Me modules
+local HOP_EXIT_FILE = "hop_exit.txt" -- signal file written by Hopper.sh in Delta/Workspace before hopping
+local HOP_EXIT_POLL = 0.5 -- seconds between checking for hop exit signal
 local EGG_KIND = "pet_recycler_2025_crystal_egg"
 local MAX_TRADE_SLOTS = 18
 local DEFAULT_SEND_AMOUNT = 100
@@ -28,6 +30,49 @@ local UI_NAME = "AutoTradeUI"
 local function isStillActive()
     return getgenv().AutoTradeRunning and getgenv().AutoTradeRunId == runId
 end
+
+local function readHopExitToken()
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then return nil end
+    local okExists, exists = pcall(isfile, HOP_EXIT_FILE)
+    if not okExists or not exists then return nil end
+    local okRead, content = pcall(readfile, HOP_EXIT_FILE)
+    if not okRead or type(content) ~= "string" then return nil end
+    local trimmed = string.gsub(content, "^%s*(.-)%s*$", "%1")
+    return trimmed ~= "" and trimmed or nil
+end
+
+local function exitGameForHop()
+    print("[AutoTrade] Hop signal received; exiting game cleanly...")
+    if type(delfile) == "function" then
+        pcall(delfile, HOP_EXIT_FILE)
+    end
+    getgenv().AutoTradeRunning = false
+    if getgenv().AutoTrade and type(getgenv().AutoTrade.stop) == "function" then
+        pcall(getgenv().AutoTrade.stop)
+    end
+    task.wait(0.2)
+    pcall(function() game:Shutdown() end)
+    task.wait(1.5)
+    pcall(function()
+        local plr = game:GetService("Players").LocalPlayer
+        if plr then plr:Kick("Hopping to next server") end
+    end)
+end
+
+-- Watch for Hopper.sh exit signal (runs even while waiting for Adopt Me to load)
+task.spawn(function()
+    local ignoredToken = readHopExitToken()
+    while isStillActive() do
+        local token = readHopExitToken()
+        if not token then
+            ignoredToken = nil
+        elseif token ~= ignoredToken then
+            exitGameForHop()
+            return
+        end
+        task.wait(HOP_EXIT_POLL)
+    end
+end)
 
 while not game:IsLoaded() do
     if not isStillActive() then return end
