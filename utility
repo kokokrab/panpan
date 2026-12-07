@@ -16,6 +16,8 @@ getgenv().AutoTradeRunning = true
 local LOAD_WAIT_TIMEOUT = 150 -- max seconds to wait for Adopt Me to finish loading (covers 90s save-lock screen)
 local POST_LOAD_SETTLE = 3 -- short settle after loading screen clears before touching Adopt Me modules
 local HOP_EXIT_FILE = "hop_exit.txt" -- signal file written by Hopper.sh in Delta/Workspace before hopping
+local HOP_READY_FILE = "hop_ready.txt" -- marker written by Lua so Hopper.sh detects the right Workspace folder
+local HOP_ACK_FILE = "hop_ack.txt" -- written by Lua when it receives hop_exit.txt
 local HOP_EXIT_POLL = 0.5 -- seconds between checking for hop exit signal
 local EGG_KIND = "pet_recycler_2025_crystal_egg"
 local MAX_TRADE_SLOTS = 18
@@ -41,8 +43,11 @@ local function readHopExitToken()
     return trimmed ~= "" and trimmed or nil
 end
 
-local function exitGameForHop()
-    print("[AutoTrade] Hop signal received; exiting game cleanly...")
+local function exitGameForHop(token)
+    print("[AutoTrade] Hop signal received; disconnecting cleanly so Adopt Me closes save...")
+    if type(writefile) == "function" then
+        pcall(writefile, HOP_ACK_FILE, tostring(token or os.time()))
+    end
     if type(delfile) == "function" then
         pcall(delfile, HOP_EXIT_FILE)
     end
@@ -51,23 +56,29 @@ local function exitGameForHop()
         pcall(getgenv().AutoTrade.stop)
     end
     task.wait(0.2)
-    pcall(function() game:Shutdown() end)
-    task.wait(1.5)
+    -- Graceful Kick FIRST so Roblox sends an immediate disconnect packet to the server,
+    -- triggering PlayerRemoving and releasing Adopt Me's save lock right away.
     pcall(function()
         local plr = game:GetService("Players").LocalPlayer
         if plr then plr:Kick("Hopping to next server") end
     end)
+    task.wait(1.5)
+    pcall(function() game:Shutdown() end)
 end
 
--- Watch for Hopper.sh exit signal (runs even while waiting for Adopt Me to load)
+-- Announce workspace readiness and watch for Hopper.sh exit signal
+-- (runs even while waiting for Adopt Me to load)
 task.spawn(function()
+    if type(writefile) == "function" then
+        pcall(writefile, HOP_READY_FILE, tostring(os.time()))
+    end
     local ignoredToken = readHopExitToken()
     while isStillActive() do
         local token = readHopExitToken()
         if not token then
             ignoredToken = nil
         elseif token ~= ignoredToken then
-            exitGameForHop()
+            exitGameForHop(token)
             return
         end
         task.wait(HOP_EXIT_POLL)
