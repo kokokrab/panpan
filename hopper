@@ -130,7 +130,7 @@ GROUP_6_SERVERS="
 https://www.roblox.com/share?code=340687815ff27648ab91e1de7bfab130&type=Server
 https://www.roblox.com/share?code=fb4fa677d2e03140bf9bfb5a1c0d7621&type=Server
 https://www.roblox.com/share?code=3f41369807fa28428989cd0b19a7bcd3&type=Server
-https://www.roblox.com/share?code=9c7befe094a62b4385ad2d2cff539a45&type=Server
+https://www.roblox.com/share?code=9c7befe094e2b4385ad2d2cff539a45&type=Server
 https://www.roblox.com/share?code=04218d00b5f7074bae849b60030b85a0&type=Server
 https://www.roblox.com/share?code=d1b2448c864e3d468b75421ec899776e&type=Server
 https://www.roblox.com/share?code=103b90743503c449a21095f264514166&type=Server
@@ -215,8 +215,9 @@ HOME_DELAY=${HOME_DELAY:-2}
 LAUNCH_DELAY=${LAUNCH_DELAY:-8}
 RETRY_DELAY=${RETRY_DELAY:-3}
 MAX_RETRIES=${MAX_RETRIES:-3}
-EXIT_LEAD_TIME=${EXIT_LEAD_TIME:-15}
-HOP_EXIT_FILE=${HOP_EXIT_FILE:-"/storage/emulated/0/Delta/Workspace/hop_exit.txt"}
+EXIT_LEAD_TIME=${EXIT_LEAD_TIME:-20}
+DELTA_WORKSPACE=${DELTA_WORKSPACE:-""}
+HOP_EXIT_FILE=${HOP_EXIT_FILE:-""}
 WEBHOOK_URL=${WEBHOOK_URL:-"https://discord.com/api/webhooks/1484573967997206678/Tpix_g8c4U-uaknycIFNUZ3t5UN26rzOq6DNimebAjecDtAdDzwJhAXLZUKRcfwAzZXF"}
 
 log() { printf '%s\n' "$*"; }
@@ -229,25 +230,86 @@ Usage: bash Hopper.sh [--group 1-6] [--once] [--dry-run] [--notify | --no-notify
   --dry-run   Show server order without Android commands, waits, or webhooks.
   --notify    Enable Discord notifications (default; requires jq/curl).
   --no-notify Disable Discord notifications.
-Environment: HOP_DELAY=230 HOME_DELAY=2 LAUNCH_DELAY=8 RETRY_DELAY=3 MAX_RETRIES=3 EXIT_LEAD_TIME=15
+Environment: HOP_DELAY=230 HOME_DELAY=2 LAUNCH_DELAY=8 RETRY_DELAY=3 MAX_RETRIES=3 EXIT_LEAD_TIME=20
 Foreground detection confirms only that Roblox is visible, not a server join.
 HELP
 }
 
-clear_hop_exit_signal() {
-  [[ -n $HOP_EXIT_FILE ]] || return 0
-  rm -f "$HOP_EXIT_FILE" 2>/dev/null || true
+resolve_hop_workspace() {
+  if [[ -n $HOP_EXIT_FILE ]]; then
+    dirname "$HOP_EXIT_FILE"
+    return 0
+  fi
+  if [[ -n $DELTA_WORKSPACE ]]; then
+    printf '%s\n' "$DELTA_WORKSPACE"
+    return 0
+  fi
+  local dir
+  # Prefer whichever candidate already has AutoTrade's hop_ready.txt marker.
+  for dir in \
+    /storage/emulated/0/Delta/Workspace \
+    /storage/emulated/0/Delta/workspace \
+    /sdcard/Delta/Workspace \
+    /sdcard/Delta/workspace; do
+    if [[ -f "$dir/hop_ready.txt" ]]; then
+      printf '%s\n' "$dir"
+      return 0
+    fi
+  done
+  for dir in \
+    /storage/emulated/0/Delta/Workspace \
+    /storage/emulated/0/Delta/workspace; do
+    if [[ -d "$dir" ]]; then
+      printf '%s\n' "$dir"
+      return 0
+    fi
+  done
+  printf '%s\n' '/storage/emulated/0/Delta/Workspace'
 }
 
-signal_hop_exit() {
-  [[ -n $HOP_EXIT_FILE ]] || return 0
-  local dir
-  dir=$(dirname "$HOP_EXIT_FILE")
-  if mkdir -p "$dir" 2>/dev/null && printf '%s\n' "$(date +%s)" > "$HOP_EXIT_FILE" 2>/dev/null; then
-    log "Signaled Lua script to exit game (waiting ${1:-$EXIT_LEAD_TIME}s before next hop)..."
-  else
-    log "Warning: could not write hop exit signal ($HOP_EXIT_FILE); continuing." >&2
+clear_hop_exit_signal() {
+  local ws exit_file ack_file
+  ws=$(resolve_hop_workspace)
+  exit_file=${HOP_EXIT_FILE:-"$ws/hop_exit.txt"}
+  ack_file="$ws/hop_ack.txt"
+  rm -f "$exit_file" "$ack_file" 2>/dev/null || true
+}
+
+signal_hop_exit_and_wait() {
+  local lead=${1:-$EXIT_LEAD_TIME}
+  local ws exit_file ack_file token waited=0 acked=0
+  ws=$(resolve_hop_workspace)
+  exit_file=${HOP_EXIT_FILE:-"$ws/hop_exit.txt"}
+  ack_file="$ws/hop_ack.txt"
+  token=$(date +%s)
+
+  rm -f "$ack_file" 2>/dev/null || true
+  if ! mkdir -p "$ws" 2>/dev/null || ! printf '%s\n' "$token" > "$exit_file" 2>/dev/null; then
+    log "Warning: could not write hop exit signal ($exit_file); sleeping ${lead}s." >&2
+    sleep "$lead"
+    return 0
   fi
+
+  log "Signaled Lua to leave server ($exit_file); waiting for confirmation..."
+  while (( waited < 5 && waited < lead )); do
+    sleep 1
+    ((waited+=1))
+    if [[ ! -f "$exit_file" ]] || [[ -f "$ack_file" && "$(cat "$ack_file" 2>/dev/null)" == "$token" ]]; then
+      acked=1
+      break
+    fi
+  done
+
+  local remaining=$(( lead - waited ))
+  if (( acked )); then
+    log "Lua confirmed clean disconnect! Waiting ${remaining}s for Adopt Me to close save..."
+  else
+    log "Warning: Lua did NOT acknowledge $exit_file within ${waited}s (check Delta Workspace path or AutoTrade)." >&2
+  fi
+  if (( remaining > 0 )); then
+    sleep "$remaining"
+  fi
+  clear_hop_exit_signal
 }
 
 send_webhook() {
@@ -404,9 +466,7 @@ main() {
             else
               lead=$HOP_DELAY
             fi
-            signal_hop_exit "$lead"
-            sleep "$lead"
-            clear_hop_exit_signal
+            signal_hop_exit_and_wait "$lead"
           else
             sleep "$HOP_DELAY"
           fi
